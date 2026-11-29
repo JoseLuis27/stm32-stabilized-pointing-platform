@@ -138,6 +138,8 @@ int main(void)
 			imu_real_axes_converted(IMU_LA_S_4_G, imu_real_accel_axes, &imu_raw_axes[3]);
 		}
 
+		tim3_pwm_ccr();
+
 	}
 }
 
