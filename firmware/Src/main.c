@@ -19,10 +19,23 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <math.h>
 #include "uart.h"
 #include "i2c.h"
 #include "timer.h"
 #include "dwt.h"
+#include "servo.h"
+#include "stm32f446xx.h"
+
+
+void SystemInit(void)
+{
+#if (__FPU_PRESENT == 1) && (__FPU_USED == 1)
+    SCB->CPACR |= ((3UL << (10 * 2)) | (3UL << (11 * 2))); /* Full access to CP10 and CP11 */
+    __DSB();
+    __ISB();
+#endif
+}
 
 // IMU register addresses
 #define IMU_I2C_ADDRESS (0x6A)
@@ -46,12 +59,12 @@
 #define IMU_OUTX_L_G_ADDRESS (0x22)
 
 // IMU sensitivity
-// Accelerometer values micro-g per LSB
+// Accelerometer values milli-g per LSB
 #define IMU_LA_S_4_G (122)
 #define IMU_LA_S_8_G (244)
 #define IMU_LA_S_16_G (488)
 #define IMU_LA_S_32_G (976)
-// Gyroscope values micro-dps per LSB
+// Gyroscope values milli-dps per LSB
 #define IMU_G_S_125_DPS (4375)
 #define IMU_G_S_250_DPS (8750)
 #define IMU_G_S_500_DPS (17500)
@@ -67,33 +80,38 @@
 // buffers initialized
 static uint8_t imu_raw_bytes[IMU_RAW_BYTES_SIZE];
 static int16_t imu_raw_axes[IMU_RAW_AXES_SIZE];
+
 //arrays
 static int32_t imu_real_accel_axes[IMU_AXES_PER_SENSOR];
 static int32_t imu_real_gyro_axes[IMU_AXES_PER_SENSOR];
 
+//variables
 static int16_t prev_tick_count = 0;
+static uint16_t pitch_ccr = 0;
+static uint16_t roll_ccr = 0;
 
 #if !defined(__SOFT_FP__) && defined(__ARM_FP)
   #warning "FPU is not initialized, but the project is compiling for an FPU. Please initialize the FPU before use."
 #endif
 
 
+
+
 static void imu_real_axes_converted(int32_t sens_val, int32_t *real_axes, int16_t *raw_axes){
 
 	for(uint8_t i = 0; i < IMU_AXES_PER_SENSOR; i++){
-		// counts times micro-units per LSB
+		// counts times milli-units per LSB
 		real_axes[i] = (raw_axes[i] * sens_val)/1000;
 	}
 }
 
 static void imu_raw_axes_built(uint8_t *raw_bytes, int16_t *raw_axes){
 	for(uint8_t i = 0; i < IMU_RAW_AXES_SIZE; i++){
-		uint8_t low = raw_bytes[i * 2];
-		int16_t high = (raw_bytes[(i * 2) + 1] << 8);
-
-		raw_axes[i] = (high | low);
+		raw_axes[i] = (int16_t)((uint16_t)raw_bytes[(i * 2) + 1] << 8 | raw_bytes[i * 2]);
 	}
 }
+
+
 
 
 static void echo_char(void){
@@ -108,7 +126,11 @@ static void echo_char(void){
 	}
 }
 
-
+static inline void update_servos(void){
+	tim3_set_ch1_duty_cycle(&pitch_ccr);
+	tim3_set_ch2_duty_cycle(&roll_ccr);
+	servo_update_ccr(imu_real_accel_axes, &roll_ccr, &pitch_ccr);
+}
 
 int main(void)
 {
@@ -125,6 +147,7 @@ int main(void)
 	i2c1_write_register(IMU_I2C_ADDRESS, IMU_CTRL2_G_ADDRESS, (IMU_CTRL2_G_ODR_833_HZ  | IMU_CTRL2_G_FS_500_DPS));
 	prev_tick_count = tim6_read_tick_count();
 
+
 	while(1){
 		echo_char();
 		int16_t curr_tick_count = tim6_read_tick_count();
@@ -133,12 +156,16 @@ int main(void)
 			i2c1_read_registers(IMU_I2C_ADDRESS, IMU_OUTX_L_G_ADDRESS, imu_raw_bytes, IMU_RAW_BYTES_SIZE);
 
 			imu_raw_axes_built(imu_raw_bytes, imu_raw_axes);
-
+			// gyro values
 			imu_real_axes_converted(IMU_G_S_500_DPS , imu_real_gyro_axes, imu_raw_axes);
+			// accel values
 			imu_real_axes_converted(IMU_LA_S_4_G, imu_real_accel_axes, &imu_raw_axes[3]);
-		}
 
-		tim3_pwm_ccr();
+			// update servos angles
+			update_servos();
+
+
+		}
 
 	}
 }
