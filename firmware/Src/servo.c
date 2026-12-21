@@ -31,10 +31,10 @@ static inline float servo_roll_angle(float y, float z){
 static inline float servo_pitch_angle(float x, float y, float z){
 	return atan2f(-x,sqrtf(y * y + z * z)) * RAD_TO_DEG;
 }
-void servo_update_ccr(const int32_t *axes, uint16_t *roll_ccr, uint16_t *pitch_ccr){
-	float x = (float) axes[0];
-	float y = (float) axes[1];
-	float z = (float) axes[2];
+void servo_update_ccr(const float *axes, uint16_t *roll_ccr, uint16_t *pitch_ccr){
+	float x = axes[0];
+	float y = axes[1];
+	float z = axes[2];
 
 	*roll_ccr = servo_angle_to_pulse(servo_roll_angle(y, z));
 	*pitch_ccr = servo_angle_to_pulse(servo_pitch_angle(x, y, z));

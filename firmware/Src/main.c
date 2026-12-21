@@ -60,48 +60,49 @@ void SystemInit(void)
 
 // IMU sensitivity
 // Accelerometer values milli-g per LSB
-#define IMU_LA_S_4_G (122)
-#define IMU_LA_S_8_G (244)
-#define IMU_LA_S_16_G (488)
-#define IMU_LA_S_32_G (976)
+#define IMU_LA_S_4_G (.122f)
+#define IMU_LA_S_8_G (.244f)
+#define IMU_LA_S_16_G (.488f)
+#define IMU_LA_S_32_G (.976f)
 // Gyroscope values milli-dps per LSB
-#define IMU_G_S_125_DPS (4375)
-#define IMU_G_S_250_DPS (8750)
-#define IMU_G_S_500_DPS (17500)
-#define IMU_G_S_1000_DPS (35000)
-// need to make the int 64 bit so it can hold values in 2k dps
-#define IMU_G_S_2000_DPS (70000)
+#define IMU_G_S_125_DPS (4.375f)
+#define IMU_G_S_250_DPS (8.75f)
+#define IMU_G_S_500_DPS (17.50f)
+#define IMU_G_S_1000_DPS (35.0f)
+#define IMU_G_S_2000_DPS (70.0f)
 
 // buffer sizes
 #define IMU_RAW_BYTES_SIZE (12U)
 #define IMU_RAW_AXES_SIZE (IMU_RAW_BYTES_SIZE / 2)
 #define IMU_AXES_PER_SENSOR (IMU_RAW_AXES_SIZE / 2)
 
-// buffers initialized
+// offset calibration samples
+#define GYRO_CAL_SAMPLES (1500)
+
+// buffers
 static uint8_t imu_raw_bytes[IMU_RAW_BYTES_SIZE];
 static int16_t imu_raw_axes[IMU_RAW_AXES_SIZE];
+// just an array of zeros until gyro bias can be calculated.
+static float imu_bias_placeholder[IMU_AXES_PER_SENSOR] = {0};
 
 //arrays
-static int32_t imu_real_accel_axes[IMU_AXES_PER_SENSOR];
-static int32_t imu_real_gyro_axes[IMU_AXES_PER_SENSOR];
-
+static float imu_real_accel_axes[IMU_AXES_PER_SENSOR];
+static float imu_real_gyro_axes[IMU_AXES_PER_SENSOR];
+// bias arrays
+static float imu_accel_bias[IMU_AXES_PER_SENSOR] = {-45.093, 0.314, 50.0};
+static float imu_gyro_bias[IMU_AXES_PER_SENSOR];
 //variables
 static int16_t prev_tick_count = 0;
 static uint16_t pitch_ccr = 0;
 static uint16_t roll_ccr = 0;
 
-#if !defined(__SOFT_FP__) && defined(__ARM_FP)
-  #warning "FPU is not initialized, but the project is compiling for an FPU. Please initialize the FPU before use."
-#endif
 
 
-
-
-static void imu_real_axes_converted(int32_t sens_val, int32_t *real_axes, int16_t *raw_axes){
+static void imu_real_axes_converted(float sens_val, float *real_axes, float *bias, int16_t *raw_axes){
 
 	for(uint8_t i = 0; i < IMU_AXES_PER_SENSOR; i++){
 		// counts times milli-units per LSB
-		real_axes[i] = (raw_axes[i] * sens_val)/1000;
+		real_axes[i] = (raw_axes[i] * sens_val) - bias[i];
 	}
 }
 
@@ -112,7 +113,26 @@ static void imu_raw_axes_built(uint8_t *raw_bytes, int16_t *raw_axes){
 }
 
 
+static void gyro_calibrate(void){
 
+	float sum_x = 0.0f;
+	float sum_y = 0.0f;
+	float sum_z = 0.0f;
+
+	for(uint16_t i = 0; i < GYRO_CAL_SAMPLES; i++){
+		i2c1_read_registers(IMU_I2C_ADDRESS, IMU_OUTX_L_G_ADDRESS, imu_raw_bytes, IMU_RAW_BYTES_SIZE);
+		imu_raw_axes_built(imu_raw_bytes, imu_raw_axes);
+		imu_real_axes_converted(IMU_G_S_500_DPS , imu_real_gyro_axes, imu_bias_placeholder, imu_raw_axes);
+
+		sum_x = sum_x + imu_real_gyro_axes[0];
+		sum_y = sum_y + imu_real_gyro_axes[1];
+		sum_z = sum_z + imu_real_gyro_axes[2];
+	}
+
+	imu_gyro_bias[0] = sum_x / GYRO_CAL_SAMPLES;
+	imu_gyro_bias[1]= sum_y / GYRO_CAL_SAMPLES;
+	imu_gyro_bias[2] = sum_z / GYRO_CAL_SAMPLES;
+}
 
 static void echo_char(void){
 	int c_num = uart_read_char();
@@ -127,9 +147,9 @@ static void echo_char(void){
 }
 
 static inline void update_servos(void){
+	servo_update_ccr(imu_real_accel_axes, &roll_ccr, &pitch_ccr);
 	tim3_set_ch1_duty_cycle(&pitch_ccr);
 	tim3_set_ch2_duty_cycle(&roll_ccr);
-	servo_update_ccr(imu_real_accel_axes, &roll_ccr, &pitch_ccr);
 }
 
 int main(void)
@@ -146,8 +166,9 @@ int main(void)
 	// writing to gyroscope
 	i2c1_write_register(IMU_I2C_ADDRESS, IMU_CTRL2_G_ADDRESS, (IMU_CTRL2_G_ODR_833_HZ  | IMU_CTRL2_G_FS_500_DPS));
 	prev_tick_count = tim6_read_tick_count();
+	printf("Time,AccX,AccY,AccZ,GyroX,GyroY,GyroZ\r\n");
 
-
+	gyro_calibrate();
 	while(1){
 		echo_char();
 		int16_t curr_tick_count = tim6_read_tick_count();
@@ -157,9 +178,9 @@ int main(void)
 
 			imu_raw_axes_built(imu_raw_bytes, imu_raw_axes);
 			// gyro values
-			imu_real_axes_converted(IMU_G_S_500_DPS , imu_real_gyro_axes, imu_raw_axes);
+			imu_real_axes_converted(IMU_G_S_500_DPS , imu_real_gyro_axes, imu_gyro_bias, imu_raw_axes);
 			// accel values
-			imu_real_axes_converted(IMU_LA_S_4_G, imu_real_accel_axes, &imu_raw_axes[3]);
+			imu_real_axes_converted(IMU_LA_S_4_G, imu_real_accel_axes, imu_accel_bias, &imu_raw_axes[3]);
 
 			// update servos angles
 			update_servos();
