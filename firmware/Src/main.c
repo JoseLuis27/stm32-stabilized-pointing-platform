@@ -25,6 +25,7 @@
 #include "timer.h"
 #include "dwt.h"
 #include "servo.h"
+#include "led.h"
 #include "stm32f446xx.h"
 
 
@@ -70,43 +71,59 @@ void SystemInit(void)
 #define IMU_G_S_500_DPS (17.50f)
 #define IMU_G_S_1000_DPS (35.0f)
 #define IMU_G_S_2000_DPS (70.0f)
-
 // buffer sizes
 #define IMU_RAW_BYTES_SIZE (12U)
 #define IMU_RAW_AXES_SIZE (IMU_RAW_BYTES_SIZE / 2)
 #define IMU_AXES_PER_SENSOR (IMU_RAW_AXES_SIZE / 2)
-
 // offset calibration samples
 #define GYRO_CAL_SAMPLES (1500)
+// LPF alpha
+#define ACCEL_LPF_ALPHA (0.1f)
 
 // buffers
 static uint8_t imu_raw_bytes[IMU_RAW_BYTES_SIZE];
 static int16_t imu_raw_axes[IMU_RAW_AXES_SIZE];
-
 //arrays
-static float imu_real_accel_axes[IMU_AXES_PER_SENSOR];
-static float imu_real_gyro_axes[IMU_AXES_PER_SENSOR];
+static float imu_accel_axes[IMU_AXES_PER_SENSOR];
+static float imu_gyro_axes[IMU_AXES_PER_SENSOR];
+static float imu_accel_filt_axes[IMU_AXES_PER_SENSOR];
 // bias arrays
 static const float imu_accel_bias[IMU_AXES_PER_SENSOR] = {21.409f, 3.629f, 24.566f};
-static float imu_gyro_bias[IMU_AXES_PER_SENSOR];
+static float imu_gyro_bias[IMU_AXES_PER_SENSOR] = {0};
 // scale array
 static const float imu_accel_scale[IMU_AXES_PER_SENSOR] = {1.0139f, 1.0124f, 0.9989f};
-// skeleton arrays
-static const float imu_skeleton_bias[IMU_AXES_PER_SENSOR] = {0};
-static const float imu_skeleton_scale[IMU_AXES_PER_SENSOR] = {1.0f, 1.0f, 1.0f};
 //variables
 static int16_t prev_tick_count = 0;
 static uint16_t pitch_ccr = 0;
 static uint16_t roll_ccr = 0;
+static uint8_t accel_lpf_started = 0;
 
+static inline void imu_accel_lpf(float measured, float *prev_output){
+	float new_output = (ACCEL_LPF_ALPHA * measured) + ((1 - ACCEL_LPF_ALPHA) * (*prev_output));
+	*prev_output = new_output;
+}
 
-
-static void imu_real_axes_converted(float sens_val, float *real_axes, const float *bias, const float *scale, int16_t *raw_axes){
+static void imu_accel_axes_converted(float sens, int16_t *raw_axes){
 
 	for(uint8_t i = 0; i < IMU_AXES_PER_SENSOR; i++){
 		// counts times milli-units per LSB
-		real_axes[i] = ((raw_axes[i] * sens_val) - bias[i]) / scale[i];
+		imu_accel_axes[i] = ((raw_axes[i] * sens) - imu_accel_bias[i]) / imu_accel_scale[i];
+
+		if(!accel_lpf_started){
+			imu_accel_filt_axes[i] = imu_accel_axes[i];
+		}
+		else{
+			imu_accel_lpf(imu_accel_axes[i], &imu_accel_filt_axes[i]);
+		}
 	}
+	accel_lpf_started = 1;
+}
+
+static void imu_gyro_axes_converted(float sens, int16_t *raw_axes){
+	for(uint8_t i = 0; i < IMU_AXES_PER_SENSOR; i++){
+			// counts times milli-units per LSB
+			imu_gyro_axes[i] = (raw_axes[i] * sens) - imu_gyro_bias[i];
+		}
 }
 
 static void imu_raw_axes_built(uint8_t *raw_bytes, int16_t *raw_axes){
@@ -121,20 +138,21 @@ static void gyro_calibrate(void){
 	float sum_x = 0.0f;
 	float sum_y = 0.0f;
 	float sum_z = 0.0f;
-
+	led_on();
 	for(uint16_t i = 0; i < GYRO_CAL_SAMPLES; i++){
 		i2c1_read_registers(IMU_I2C_ADDRESS, IMU_OUTX_L_G_ADDRESS, imu_raw_bytes, IMU_RAW_BYTES_SIZE);
 		imu_raw_axes_built(imu_raw_bytes, imu_raw_axes);
-		imu_real_axes_converted(IMU_G_S_500_DPS , imu_real_gyro_axes, imu_skeleton_bias, imu_skeleton_scale, imu_raw_axes);
+		imu_gyro_axes_converted(IMU_G_S_500_DPS, imu_raw_axes);
 
-		sum_x = sum_x + imu_real_gyro_axes[0];
-		sum_y = sum_y + imu_real_gyro_axes[1];
-		sum_z = sum_z + imu_real_gyro_axes[2];
+		sum_x = sum_x + imu_gyro_axes[0];
+		sum_y = sum_y + imu_gyro_axes[1];
+		sum_z = sum_z + imu_gyro_axes[2];
 	}
 
 	imu_gyro_bias[0] = sum_x / GYRO_CAL_SAMPLES;
 	imu_gyro_bias[1]= sum_y / GYRO_CAL_SAMPLES;
 	imu_gyro_bias[2] = sum_z / GYRO_CAL_SAMPLES;
+	led_off();
 }
 
 static void echo_char(void){
@@ -150,13 +168,14 @@ static void echo_char(void){
 }
 
 static inline void update_servos(void){
-	servo_update_ccr(imu_real_accel_axes, &roll_ccr, &pitch_ccr);
+	servo_update_ccr(imu_accel_filt_axes, &roll_ccr, &pitch_ccr);
 	tim3_set_ch1_duty_cycle(&pitch_ccr);
 	tim3_set_ch2_duty_cycle(&roll_ccr);
 }
 
 int main(void)
 {
+	led_init();
 	dwt_init();
 	timer_init();
 	i2c_init();
@@ -186,12 +205,11 @@ int main(void)
 			// store the raw high and low and concatenate them.
 			imu_raw_axes_built(imu_raw_bytes, imu_raw_axes);
 			// gyro values
-			imu_real_axes_converted(IMU_G_S_500_DPS , imu_real_gyro_axes, imu_gyro_bias, imu_skeleton_scale, imu_raw_axes);
+			imu_gyro_axes_converted(IMU_G_S_500_DPS, imu_raw_axes);
 			// accel values
-			imu_real_axes_converted(IMU_LA_S_4_G, imu_real_accel_axes, imu_accel_bias, imu_accel_scale,  &imu_raw_axes[3]);
+			imu_accel_axes_converted(IMU_LA_S_4_G, &imu_raw_axes[3]);
 			// update servos angles
 			update_servos();
-
 
 		}
 
