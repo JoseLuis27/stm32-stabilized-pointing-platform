@@ -7,16 +7,16 @@
 
 #include <stdint.h>
 #include <math.h>
+#include "attitude.h"
 #include "stm32f446xx.h"
 
 #define PULSE_WIDTH_MIN (2000.0f)
 #define ANGLE_MIN (-90.0f)
 #define ANGLE_MAX (90.0f)
-#define RAD_TO_DEG (57.2957795f)
 
 
 static inline float clampf(float v, float lo, float hi){
-	return v < lo ? lo : ( v > hi ? hi : v);
+	return v < lo ? lo : (v > hi ? hi : v);
 }
 
 // angle to pulse mapping
@@ -25,20 +25,12 @@ static inline uint16_t servo_angle_to_pulse(float angle){
 	return (uint16_t)(PULSE_WIDTH_MIN + ((angle-ANGLE_MIN) * PULSE_WIDTH_MIN)/(ANGLE_MAX - ANGLE_MIN));
 }
 
-static inline float servo_roll_angle(float y, float z){
-	return atan2f(y,z) * RAD_TO_DEG;
 
-}
-static inline float servo_pitch_angle(float x, float y, float z){
-	return atan2f(-x,sqrtf(y * y + z * z)) * RAD_TO_DEG;
-}
 
-void servo_update_ccr(const float *axes, uint16_t *roll_ccr, uint16_t *pitch_ccr){
-	float x = axes[0];
-	float y = axes[1];
-	float z = axes[2];
+void servo_update_ccr(float *roll_angle, float *pitch_angle, uint16_t *roll_ccr, uint16_t *pitch_ccr){
 
-	*roll_ccr = servo_angle_to_pulse(servo_roll_angle(y, z));
-	*pitch_ccr = servo_angle_to_pulse(servo_pitch_angle(x, y, z));
+
+	*roll_ccr = servo_angle_to_pulse(*roll_angle);
+	*pitch_ccr = servo_angle_to_pulse(*pitch_angle);
 }
 

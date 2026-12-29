@@ -12,4 +12,8 @@ void dwt_init(void);
 
 void dwt_delay_us(uint32_t us);
 
+void dwt_start(float *start);
+
+float dwt_elapsed_s(float *start);
+
 #endif /* DWT_H_ */

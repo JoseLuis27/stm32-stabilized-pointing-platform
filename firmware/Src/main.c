@@ -26,9 +26,10 @@
 #include "dwt.h"
 #include "servo.h"
 #include "led.h"
+#include "attitude.h"
 #include "stm32f446xx.h"
 
-
+// enable FPU
 void SystemInit(void)
 {
 #if (__FPU_PRESENT == 1) && (__FPU_USED == 1)
@@ -77,8 +78,7 @@ void SystemInit(void)
 #define IMU_AXES_PER_SENSOR (IMU_RAW_AXES_SIZE / 2)
 // offset calibration samples
 #define GYRO_CAL_SAMPLES (1500)
-// LPF alpha
-#define ACCEL_LPF_ALPHA (0.1f)
+
 
 // buffers
 static uint8_t imu_raw_bytes[IMU_RAW_BYTES_SIZE];
@@ -89,40 +89,40 @@ static float imu_gyro_axes[IMU_AXES_PER_SENSOR];
 static float imu_accel_filt_axes[IMU_AXES_PER_SENSOR];
 // bias arrays
 static const float imu_accel_bias[IMU_AXES_PER_SENSOR] = {21.409f, 3.629f, 24.566f};
-static float imu_gyro_bias[IMU_AXES_PER_SENSOR] = {0};
+static float imu_gyro_bias[IMU_AXES_PER_SENSOR];
 // scale array
 static const float imu_accel_scale[IMU_AXES_PER_SENSOR] = {1.0139f, 1.0124f, 0.9989f};
 //variables
 static int16_t prev_tick_count = 0;
 static uint16_t pitch_ccr = 0;
 static uint16_t roll_ccr = 0;
-static uint8_t accel_lpf_started = 0;
+static float pitch_raw = 0.0f;
+static float roll_raw = 0.0f;
+static float pitch_angle_lpf = 0.0f;
+static float roll_angle_lpf = 0.0f;
+static float pitch_angle_comp = 0.0f;
+static float roll_angle_comp = 0.0f;
+static uint8_t accel_started = 0;
+static float dwt_start_time = 0;
 
-static inline void imu_accel_lpf(float measured, float *prev_output){
-	float new_output = (ACCEL_LPF_ALPHA * measured) + ((1 - ACCEL_LPF_ALPHA) * (*prev_output));
-	*prev_output = new_output;
-}
+
 
 static void imu_accel_axes_converted(float sens, int16_t *raw_axes){
 
 	for(uint8_t i = 0; i < IMU_AXES_PER_SENSOR; i++){
 		// counts times milli-units per LSB
 		imu_accel_axes[i] = ((raw_axes[i] * sens) - imu_accel_bias[i]) / imu_accel_scale[i];
-
-		if(!accel_lpf_started){
+		if(!accel_started){
 			imu_accel_filt_axes[i] = imu_accel_axes[i];
 		}
-		else{
-			imu_accel_lpf(imu_accel_axes[i], &imu_accel_filt_axes[i]);
-		}
 	}
-	accel_lpf_started = 1;
+	accel_started = 1;
 }
 
 static void imu_gyro_axes_converted(float sens, int16_t *raw_axes){
 	for(uint8_t i = 0; i < IMU_AXES_PER_SENSOR; i++){
 			// counts times milli-units per LSB
-			imu_gyro_axes[i] = (raw_axes[i] * sens) - imu_gyro_bias[i];
+			imu_gyro_axes[i] = ((raw_axes[i] * sens)/1000) - imu_gyro_bias[i];
 		}
 }
 
@@ -192,6 +192,8 @@ int main(void)
 	// calibrates the gyro bias on startup.
 	gyro_calibrate();
 
+	// start time here
+	dwt_start(&dwt_start_time);
 	while(1){
 		echo_char();
 		// updating current tick count
@@ -208,8 +210,19 @@ int main(void)
 			imu_gyro_axes_converted(IMU_G_S_500_DPS, imu_raw_axes);
 			// accel values
 			imu_accel_axes_converted(IMU_LA_S_4_G, &imu_raw_axes[3]);
+
+			attitude_accel_lpf(imu_accel_axes, imu_accel_filt_axes, &roll_angle_lpf, &pitch_angle_lpf);
+
+			float dt = dwt_elapsed_s(&dwt_start_time);
+			attitude_comp(imu_accel_axes, imu_gyro_axes, &roll_angle_comp, &pitch_angle_comp, dt);
+
+			roll_raw = attitude_roll(imu_accel_axes[1], imu_accel_axes[2]);
+			pitch_raw = attitude_pitch(imu_accel_axes[0], imu_accel_axes[1], imu_accel_axes[2]);
+
+			printf("%.2f,%.2f,%.2f,%.2f,%.2f,%.2f \r\n", roll_raw, pitch_raw, roll_angle_lpf, pitch_angle_lpf, roll_angle_comp, pitch_angle_comp);
+
 			// update servos angles
-			update_servos();
+
 
 		}
 
